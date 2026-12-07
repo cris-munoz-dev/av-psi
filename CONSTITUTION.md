@@ -1,6 +1,6 @@
 <!-- CONSTITUTION SYNC IMPACT REPORT
 -->
-
+cccc
 # av-psi Constitution
 
 ## Migration Mode
@@ -29,8 +29,7 @@ No `any` type, ever. Strict compiler flags MUST remain enabled:
 All existing code violations MUST be remediated before merging to main. New pull requests MUST pass strict type checking without exceptions.
 
 **Rationale**: Runtime type errors are the leading source of production incidents in Node.js applications. Strict TypeScript prevents entire categories of bugs at compile time.
-
-### III. Infrastructure Service Isolation
+ III. Infrastructure Service Isolation
 
 All secrets and credentials MUST be retrieved exclusively via `SecretManagerService`. Direct `process.env` access is forbidden in business logic layers. All logging output MUST use `LoggerService`; `console.log()`, `console.error()`, etc. are forbidden in production code. Infrastructure dependencies (GCP Secret Manager, Cloud Logging, Firestore, Pub/Sub, Storage) MUST be injected as services, never instantiated directly.
 
