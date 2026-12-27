@@ -48,7 +48,7 @@ El proyecto es una aplicación web para la psicóloga Alejandra Valenzuela. Perm
 - El administrador puede configurar bloques de horarios de atención (días, horas) indicando si son online o presenciales.
 - Por defecto los dias disponibles son todos los dias habiles de 10 AM a 18:00 PM
 - Se debe poder configurar los días habiles menteniendo un json con los feriados de Chile
-- Las sesiones son de 45 minutos y comienzan al principio de la hora (10 AM, 11 AM, 12 PM, etc)
+- Las sesiones son de 45 minutos y comienzan al principio de la hora (9,10,11,12,15,16,17,18)
 - El administrador puede actualizar la información de contacto (correo, teléfono).
 
 ### 2.6 Ficha Clínica de Pacientes (Administrador)
