@@ -16,7 +16,7 @@ export default function Hero() {
         <div className="mt-8 flex items-center gap-6">
           <a
             className="bg-primary text-on-primary font-label-md text-label-md px-8 py-4 rounded hover:bg-on-primary-fixed-variant transition-colors inline-flex items-center gap-2"
-            href="#contacto"
+            href="#agendar"
           >
             Agenda tu sesión
             <span className="material-symbols-outlined text-[18px]">arrow_forward</span>
