@@ -7,11 +7,15 @@ import {
 } from '@nestjs/common';
 import { RequestWithTrace } from '../shared/middlewares/trace-id.middleware';
 import { LoggerService } from '../shared/services/logger.service';
+import { SecretManagerService } from '../shared/services/secret-manager.service';
 import { Roles } from '../auth/roles.decorator';
 
 @Controller('webhooks')
 export class WebhooksController {
-  constructor(private readonly logger: LoggerService) {}
+  constructor(
+    private readonly logger: LoggerService,
+    private readonly secretManager: SecretManagerService,
+  ) {}
 
   @Post('reminders')
   @Roles('PUBLIC')
@@ -20,7 +24,7 @@ export class WebhooksController {
     @Req() req: RequestWithTrace,
   ) {
     // This endpoint should be protected by a hardcoded cron secret so only Supabase pg_cron can call it
-    const cronSecret = process.env.CRON_SECRET || 'dev_cron_secret';
+    const cronSecret = this.secretManager.get('CRON_SECRET');
     if (authHeader !== `Bearer ${cronSecret}`) {
       throw new UnauthorizedException('Invalid cron secret');
     }
