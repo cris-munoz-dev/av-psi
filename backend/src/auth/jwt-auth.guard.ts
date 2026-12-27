@@ -22,26 +22,21 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
     if (requiredRoles && requiredRoles.includes('PUBLIC')) {
       return true;
     }
-    
-    // Debug token header
-    const req = context.switchToHttp().getRequest();
-    const auth = req.headers['authorization'];
-    if (auth && auth.startsWith('Bearer ')) {
-      const token = auth.split(' ')[1];
-      try {
-        const decoded = require('jsonwebtoken').decode(token, { complete: true });
-        console.log('Token Header:', decoded?.header);
-      } catch (e) {}
-    }
 
     return super.canActivate(context);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  handleRequest<TUser = unknown>(err: unknown, user: unknown, info: unknown): TUser {
+  handleRequest<TUser = unknown>(
+    err: unknown,
+    user: unknown,
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    info: unknown,
+  ): TUser {
     if (err || !user) {
-      console.error('JwtAuthGuard failed. Error:', err, 'User:', user, 'Info:', info);
-      throw err || new UnauthorizedException('Invalid or missing authentication token');
+      throw (
+        err ||
+        new UnauthorizedException('Invalid or missing authentication token')
+      );
     }
     return user as TUser;
   }
