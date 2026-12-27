@@ -44,7 +44,11 @@ El proyecto es una aplicación web para la psicóloga Alejandra Valenzuela. Perm
 - El administrador debe tener un dashboard con métricas clave (ej. número de citas, visitas).
 - El administrador puede ver una lista de todas las citas (pasadas y futuras).
 - El administrador puede cancelar, editar o reprogramar cualquier cita.
+    - Se debe enviar notificacion automatica por email al paciente informandole el cambio en la cita y las razones del cambio
 - El administrador puede configurar bloques de horarios de atención (días, horas) indicando si son online o presenciales.
+- Por defecto los dias disponibles son todos los dias habiles de 10 AM a 18:00 PM
+- Se debe poder configurar los días habiles menteniendo un json con los feriados de Chile
+- Las sesiones son de 45 minutos y comienzan al principio de la hora (10 AM, 11 AM, 12 PM, etc)
 - El administrador puede actualizar la información de contacto (correo, teléfono).
 
 ### 2.6 Ficha Clínica de Pacientes (Administrador)
