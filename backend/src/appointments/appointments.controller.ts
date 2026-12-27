@@ -7,16 +7,23 @@ import {
   Body,
   Req,
   BadRequestException,
+  ConflictException,
+  InternalServerErrorException,
   Query,
 } from '@nestjs/common';
 import { AppointmentsService } from './appointments.service';
 import {
   BookAppointmentDto,
   AdminUpdateAppointmentDto,
+  PublicBookAppointmentDto,
 } from './dto/appointment.dto';
 
 import { Roles } from '../auth/roles.decorator';
 import { RequestWithTrace } from '../shared/middlewares/trace-id.middleware';
+import {
+  AppointmentValidationError,
+  SlotUnavailableError,
+} from './domain/appointment.errors';
 
 @Controller('appointments')
 export class AppointmentsController {
@@ -25,13 +32,19 @@ export class AppointmentsController {
   @Get('available')
   @Roles('PUBLIC')
   async getAvailableSlots(
-    @Query('date') date: string,
+    @Query('date') date: string | undefined,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
     @Req() req: RequestWithTrace,
   ) {
-    return this.appointmentsService.getAvailableSlots(
-      date,
-      req.trx_trace_id || null,
-    );
+    try {
+      return await this.appointmentsService.getAvailability(
+        { date, from, to },
+        req.trx_trace_id || null,
+      );
+    } catch (error: unknown) {
+      this.handleError(error);
+    }
   }
 
   @Get()
@@ -43,7 +56,7 @@ export class AppointmentsController {
   @Post('public-book')
   @Roles('PUBLIC')
   async publicBook(
-    @Body() dto: import('./dto/appointment.dto').PublicBookAppointmentDto,
+    @Body() dto: PublicBookAppointmentDto,
     @Req() req: RequestWithTrace,
   ) {
     try {
@@ -51,8 +64,8 @@ export class AppointmentsController {
         dto,
         req.trx_trace_id || null,
       );
-    } catch (e: unknown) {
-      throw new BadRequestException((e as Error).message);
+    } catch (error: unknown) {
+      this.handleError(error);
     }
   }
 
@@ -64,8 +77,8 @@ export class AppointmentsController {
         dto,
         req.trx_trace_id || null,
       );
-    } catch (e: unknown) {
-      throw new BadRequestException((e as Error).message);
+    } catch (error: unknown) {
+      this.handleError(error);
     }
   }
 
@@ -77,8 +90,8 @@ export class AppointmentsController {
         id,
         req.trx_trace_id || null,
       );
-    } catch (e: unknown) {
-      throw new BadRequestException((e as Error).message);
+    } catch (error: unknown) {
+      this.handleError(error);
     }
   }
 
@@ -95,8 +108,20 @@ export class AppointmentsController {
         dto,
         req.trx_trace_id || null,
       );
-    } catch (e: unknown) {
-      throw new BadRequestException((e as Error).message);
+    } catch (error: unknown) {
+      this.handleError(error);
     }
+  }
+
+  private handleError(error: unknown): never {
+    if (error instanceof SlotUnavailableError) {
+      throw new ConflictException(error.message);
+    }
+    if (error instanceof AppointmentValidationError) {
+      throw new BadRequestException(error.message);
+    }
+    throw new InternalServerErrorException(
+      'No se pudo procesar la solicitud de agendamiento',
+    );
   }
 }

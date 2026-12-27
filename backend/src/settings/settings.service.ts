@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../shared/services/prisma.service';
 import { LoggerService } from '../shared/services/logger.service';
+import { normalizeAvailabilityConfig } from '../appointments/domain/availability-config';
 
 @Injectable()
 export class SettingsService {
@@ -9,22 +10,31 @@ export class SettingsService {
     private logger: LoggerService,
   ) {}
 
-  async getSetting(
+  async findSetting(
     key: string,
     trx_trace_id: string | null,
-  ): Promise<Record<string, unknown>> {
+  ): Promise<Record<string, unknown> | null> {
     this.logger.log(`Fetching setting: ${key}`, null, trx_trace_id, null);
     const setting = await this.prisma.settings.findUnique({
       where: { key },
     });
 
     if (!setting) {
-      // Constitution dictates throwing domain/custom exceptions, but NotFoundException is often accepted in simple CRUD or we can define a custom one.
-      // Let's use a standard error that the controller handles.
-      throw new Error(`Setting ${key} not found`);
+      return null;
     }
 
-    return JSON.parse(setting.value);
+    return JSON.parse(setting.value) as Record<string, unknown>;
+  }
+
+  async getSetting(
+    key: string,
+    trx_trace_id: string | null,
+  ): Promise<Record<string, unknown>> {
+    const setting = await this.findSetting(key, trx_trace_id);
+    if (!setting) {
+      throw new Error(`Setting ${key} not found`);
+    }
+    return setting;
   }
 
   async updateSetting(
@@ -33,6 +43,12 @@ export class SettingsService {
     trx_trace_id: string | null,
   ): Promise<void> {
     this.logger.log(`Updating setting: ${key}`, null, trx_trace_id, null);
+
+    if (key === 'availability') {
+      // Validate the configuration contract accepted by the appointments domain.
+      normalizeAvailabilityConfig(value);
+    }
+
     const stringValue = JSON.stringify(value);
 
     await this.prisma.settings.upsert({
