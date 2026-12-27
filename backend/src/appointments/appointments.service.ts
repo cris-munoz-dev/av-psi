@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import { Appointment, ApptStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../shared/services/prisma.service';
 import { CryptoService } from '../shared/services/crypto.service';
 import { LoggerService } from '../shared/services/logger.service';
@@ -7,8 +8,50 @@ import { SettingsService } from '../settings/settings.service';
 import {
   BookAppointmentDto,
   AdminUpdateAppointmentDto,
+  PublicBookAppointmentDto,
 } from './dto/appointment.dto';
-import { ApptStatus } from '@prisma/client';
+import {
+  AvailabilityConfig,
+  MAX_AVAILABILITY_RANGE_DAYS,
+  normalizeAvailabilityConfig,
+} from './domain/availability-config';
+import {
+  BookedRange,
+  buildCalendarAvailability,
+  describeAppointmentLocalDate,
+  validateBookableSlot,
+} from './domain/availability';
+import {
+  AppointmentValidationError,
+  SlotUnavailableError,
+} from './domain/appointment.errors';
+import {
+  CLINIC_TIMEZONE,
+  countDaysInclusive,
+  endOfLocalDayUtc,
+  parseDateOnly,
+  startOfLocalDayUtc,
+} from './domain/date-time';
+
+export interface AvailabilityQuery {
+  date?: string;
+  from?: string;
+  to?: string;
+}
+
+export interface CalendarAvailabilityResponse {
+  timezone: string;
+  durationMinutes: number;
+  from: string;
+  to: string;
+  days: ReturnType<typeof buildCalendarAvailability>;
+}
+
+export type BookedAppointment = Appointment & {
+  localDate: string;
+  localTime: string;
+  timezone: string;
+};
 
 @Injectable()
 export class AppointmentsService {
@@ -36,10 +79,58 @@ export class AppointmentsService {
         ? this.crypto.decrypt(app.notesEncrypted)
         : null,
       notesEncrypted: undefined, // Don't send ciphertext to frontend
+      ...describeAppointmentLocalDate(app.date),
+      timezone: CLINIC_TIMEZONE,
     }));
   }
 
-  async bookAppointment(dto: BookAppointmentDto, trx_trace_id: string | null) {
+  async getAvailability(
+    query: AvailabilityQuery,
+    trx_trace_id: string | null,
+  ): Promise<CalendarAvailabilityResponse> {
+    const { from, to } = this.resolveAvailabilityRange(query);
+
+    this.logger.log(
+      `Fetching availability from ${from} to ${to}`,
+      null,
+      trx_trace_id,
+      null,
+    );
+
+    const config = await this.loadAvailabilityConfig(trx_trace_id);
+    const rangeStart = startOfLocalDayUtc(from);
+    const rangeEnd = endOfLocalDayUtc(to);
+    const now = new Date();
+
+    const appointments = await this.prisma.appointment.findMany({
+      where: {
+        date: { gte: rangeStart, lte: rangeEnd },
+        status: { in: [ApptStatus.BOOKED, ApptStatus.RESCHEDULED] },
+      },
+      select: { date: true, durationMins: true },
+    });
+    const bookedRanges: BookedRange[] = appointments.map((appointment) => ({
+      start: appointment.date,
+      end: new Date(
+        appointment.date.getTime() + appointment.durationMins * 60 * 1000,
+      ),
+    }));
+
+    const days = buildCalendarAvailability(from, to, config, bookedRanges, now);
+
+    return {
+      timezone: CLINIC_TIMEZONE,
+      durationMinutes: config.sessionDurationMinutes,
+      from,
+      to,
+      days,
+    };
+  }
+
+  async bookAppointment(
+    dto: BookAppointmentDto,
+    trx_trace_id: string | null,
+  ): Promise<BookedAppointment> {
     this.logger.log(
       `Booking appointment for patient: ${dto.patientId}`,
       null,
@@ -47,97 +138,55 @@ export class AppointmentsService {
       null,
     );
 
-    const appointmentDate = new Date(dto.date);
-    const now = new Date();
+    const config = await this.loadAvailabilityConfig(trx_trace_id);
+    const requestedDate = new Date(dto.date);
 
-    // Rule: Minimum 24 hours anticipation
-    const diffHours =
-      (appointmentDate.getTime() - now.getTime()) / (1000 * 60 * 60);
-    if (diffHours < 24) {
-      throw new Error(
-        'Appointments must be booked at least 24 hours in advance',
-      );
-    }
-
-    // Check for double booking
-    const overlapping = await this.prisma.appointment.findFirst({
-      where: {
-        date: appointmentDate,
-        status: { in: ['BOOKED', 'RESCHEDULED'] },
-      },
+    // Fail fast on invalid schedule/modality/notice before taking a slot lock.
+    const preliminary = validateBookableSlot({
+      requestedDate,
+      modality: dto.modality,
+      config,
+      bookedRanges: [],
+      now: new Date(),
     });
 
-    if (overlapping) {
-      throw new Error('This time slot is already booked');
-    }
-
-    return this.prisma.appointment.create({
-      data: {
-        patientId: dto.patientId,
-        date: appointmentDate,
+    const appointment = await this.prisma.$transaction(async (tx) => {
+      await this.acquireSlotLock(tx, preliminary.start);
+      const bookedRanges = await this.getBookedRangesForDay(
+        tx,
+        preliminary.localDate,
+      );
+      const slot = validateBookableSlot({
+        requestedDate,
         modality: dto.modality,
-        status: ApptStatus.BOOKED,
-      },
-    });
-  }
+        config,
+        bookedRanges,
+        now: new Date(),
+      });
 
-  async getAvailableSlots(dateStr: string, trx_trace_id: string | null) {
-    this.logger.log(
-      `Fetching available slots for ${dateStr}`,
-      null,
-      trx_trace_id,
-      null,
-    );
-
-    // dateStr comes as YYYY-MM-DD
-    const [year, month, day] = dateStr.split('-').map(Number);
-    const startOfDay = new Date(year, month - 1, day, 0, 0, 0, 0);
-    const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
-
-    const booked = await this.prisma.appointment.findMany({
-      where: {
-        date: { gte: startOfDay, lte: endOfDay },
-        status: { in: ['BOOKED', 'RESCHEDULED'] },
-      },
-      select: { date: true },
+      try {
+        return await tx.appointment.create({
+          data: {
+            patientId: dto.patientId,
+            date: requestedDate,
+            durationMins: slot.durationMinutes,
+            modality: dto.modality,
+            status: ApptStatus.BOOKED,
+          },
+        });
+      } catch (error: unknown) {
+        this.mapAppointmentWriteError(error);
+        throw error;
+      }
     });
 
-    const bookedHours = booked.map((b) => b.date.getHours());
-
-    let allSlots = [9, 10, 11, 12, 15, 16, 17, 18];
-    try {
-      const config = await this.settings.getSetting(
-        'availability',
-        trx_trace_id,
-      );
-      if (config && Array.isArray(config.hours)) {
-        allSlots = config.hours as number[];
-      }
-
-      if (config && Array.isArray(config.days)) {
-        const jsDay = startOfDay.getDay();
-        const isoDay = jsDay === 0 ? 7 : jsDay;
-        if (!(config.days as number[]).includes(isoDay)) {
-          return []; // Day is not available
-        }
-      }
-    } catch (e: unknown) {
-      this.logger.log(
-        'Failed to fetch settings, using defaults',
-        null,
-        trx_trace_id,
-        null,
-      );
-    }
-
-    const availableSlots = allSlots
-      .filter((hour) => !bookedHours.includes(hour))
-      .map((hour) => `${hour.toString().padStart(2, '0')}:00`);
-
-    return availableSlots;
+    return this.withLocalDate(appointment);
   }
 
-  async cancelAppointment(id: string, trx_trace_id: string | null) {
+  async cancelAppointment(
+    id: string,
+    trx_trace_id: string | null,
+  ): Promise<Appointment> {
     this.logger.log(`Cancelling appointment: ${id}`, null, trx_trace_id, null);
     return this.prisma.appointment.update({
       where: { id },
@@ -149,7 +198,7 @@ export class AppointmentsService {
     id: string,
     dto: AdminUpdateAppointmentDto,
     trx_trace_id: string | null,
-  ) {
+  ): Promise<Appointment> {
     this.logger.log(
       `Admin updating appointment: ${id}`,
       null,
@@ -157,7 +206,7 @@ export class AppointmentsService {
       null,
     );
 
-    const data: Record<string, unknown> = {};
+    const data: Prisma.AppointmentUpdateInput = {};
     if (dto.date) data.date = new Date(dto.date);
     if (dto.status) data.status = dto.status;
     if (dto.privateNotes !== undefined) {
@@ -168,116 +217,212 @@ export class AppointmentsService {
 
     return this.prisma.appointment.update({
       where: { id },
-      data: data as import('@prisma/client').Prisma.AppointmentUpdateInput,
+      data,
     });
   }
 
   async publicBookAppointment(
-    dto: import('./dto/appointment.dto').PublicBookAppointmentDto,
+    dto: PublicBookAppointmentDto,
     trx_trace_id: string | null,
-  ) {
+  ): Promise<BookedAppointment> {
     this.logger.log(
-      `Public booking appointment for RUT`,
+      'Public booking appointment for RUT',
       null,
       trx_trace_id,
       null,
     );
 
-    const appointmentDate = new Date(dto.date);
-    const now = new Date();
-    const diffHours =
-      (appointmentDate.getTime() - now.getTime()) / (1000 * 60 * 60);
-    if (diffHours < 24) {
-      throw new Error(
-        'Appointments must be booked at least 24 hours in advance',
+    const config = await this.loadAvailabilityConfig(trx_trace_id);
+    const requestedDate = new Date(dto.date);
+    const preliminary = validateBookableSlot({
+      requestedDate,
+      modality: dto.modality,
+      config,
+      bookedRanges: [],
+      now: new Date(),
+    });
+
+    const appointment = await this.prisma.$transaction(async (tx) => {
+      await this.acquireSlotLock(tx, preliminary.start);
+      const bookedRanges = await this.getBookedRangesForDay(
+        tx,
+        preliminary.localDate,
       );
-    }
+      validateBookableSlot({
+        requestedDate,
+        modality: dto.modality,
+        config,
+        bookedRanges,
+        now: new Date(),
+      });
 
-    // Check for double booking
-    const overlapping = await this.prisma.appointment.findFirst({
-      where: {
-        date: appointmentDate,
-        status: { in: ['BOOKED', 'RESCHEDULED'] },
-      },
-    });
+      const rutHash = this.crypto.hash(dto.rut);
+      let patient = await tx.patient.findUnique({
+        where: { rutHash },
+        include: { user: true },
+      });
 
-    if (overlapping) {
-      throw new Error('This time slot is already booked');
-    }
+      if (!patient) {
+        if (!dto.newPatient) {
+          throw new AppointmentValidationError(
+            'El paciente no está registrado. Debes completar tus datos para agendar',
+          );
+        }
 
-    const rutHash = this.crypto.hash(dto.rut);
-    let patient = await this.prisma.patient.findUnique({
-      where: { rutHash },
-      include: { user: true },
-    });
+        const email = dto.newPatient.email;
+        let user = await tx.user.findUnique({ where: { email } });
+        if (!user) {
+          user = await tx.user.create({
+            data: {
+              authId: randomUUID(),
+              email,
+              role: 'PATIENT',
+            },
+          });
+        }
 
-    // We can't easily inject PatientsService here without circular dependency risk or complex module resolution if not set up perfectly.
-    // Actually, we can just do the creation here or inject it. I'll just do it directly since it's a guest user.
-    if (!patient) {
-      if (!dto.newPatient) {
-        throw new Error('Patient not found and new patient data not provided');
-      }
-
-      const fakeAuthId = randomUUID();
-      const email = dto.newPatient.email;
-
-      let user = await this.prisma.user.findUnique({ where: { email } });
-      if (!user) {
-        user = await this.prisma.user.create({
+        patient = await tx.patient.create({
           data: {
-            authId: fakeAuthId,
-            email,
-            role: 'PATIENT',
+            userId: user.id,
+            firstName: dto.newPatient.firstName,
+            lastName: dto.newPatient.lastName,
+            rutEncrypted: this.crypto.encrypt(dto.rut),
+            rutHash,
+            phoneEncrypted: this.crypto.encrypt(dto.newPatient.phone),
+            dobEncrypted: this.crypto.encrypt(dto.newPatient.dob),
           },
+          include: { user: true },
         });
       }
 
-      patient = await this.prisma.patient.create({
-        data: {
-          userId: user.id,
-          firstName: dto.newPatient.firstName,
-          lastName: dto.newPatient.lastName,
-          rutEncrypted: this.crypto.encrypt(dto.rut),
-          rutHash: this.crypto.hash(dto.rut),
-          phoneEncrypted: this.crypto.encrypt(dto.newPatient.phone),
-          dobEncrypted: this.crypto.encrypt(dto.newPatient.dob),
-        },
-        include: { user: true },
-      });
-    }
+      const notesEncrypted = dto.reason
+        ? this.crypto.encrypt(`Motivo de consulta: ${dto.reason}`)
+        : null;
 
-    const notesEncrypted = dto.reason
-      ? this.crypto.encrypt(`Motivo de consulta: ${dto.reason}`)
-      : null;
-
-    const appointment = await this.prisma.appointment.create({
-      data: {
-        patientId: patient.id,
-        date: appointmentDate,
-        modality: dto.modality,
-        status: ApptStatus.BOOKED,
-        notesEncrypted,
-      },
+      try {
+        return {
+          appointment: await tx.appointment.create({
+            data: {
+              patientId: patient.id,
+              date: requestedDate,
+              durationMins: config.sessionDurationMinutes,
+              modality: dto.modality,
+              status: ApptStatus.BOOKED,
+              notesEncrypted,
+            },
+          }),
+          patientEmail: patient.user.email,
+        };
+      } catch (error: unknown) {
+        this.mapAppointmentWriteError(error);
+        throw error;
+      }
     });
 
-    // Send confirmation email (Best effort, we won't fail the transaction if it fails)
-    try {
-      // For now we'll just log it to avoid failing if Resend is not configured yet.
-      this.logger.log(
-        `[EMAIL] Confirmation sent to ${patient.user.email} for appointment on ${dto.date}`,
-        null,
-        trx_trace_id,
-        null,
-      );
-    } catch (e: unknown) {
-      this.logger.log(
-        `Failed to send confirmation email: ${(e as Error).message}`,
-        null,
-        trx_trace_id,
-        null,
+    // Confirmation email dispatch is implemented in story 2.3.
+    this.logger.log(
+      `[EMAIL] Confirmation pending for ${appointment.patientEmail} for appointment on ${dto.date}`,
+      null,
+      trx_trace_id,
+      null,
+    );
+
+    return this.withLocalDate(appointment.appointment);
+  }
+
+  private resolveAvailabilityRange(query: AvailabilityQuery): {
+    from: string;
+    to: string;
+  } {
+    const { date, from, to } = query;
+    if (date) {
+      this.validateDateParam(date);
+      return { from: date, to: date };
+    }
+    if (!from || !to) {
+      throw new AppointmentValidationError(
+        'Debes indicar una fecha o un rango con from y to',
       );
     }
+    this.validateDateParam(from);
+    this.validateDateParam(to);
+    if (from > to) {
+      throw new AppointmentValidationError(
+        'La fecha inicial del rango no puede ser posterior a la fecha final',
+      );
+    }
+    if (countDaysInclusive(from, to) > MAX_AVAILABILITY_RANGE_DAYS) {
+      throw new AppointmentValidationError(
+        `El rango de consulta no puede superar ${MAX_AVAILABILITY_RANGE_DAYS} días`,
+      );
+    }
+    return { from, to };
+  }
 
-    return appointment;
+  private validateDateParam(dateStr: string): void {
+    try {
+      parseDateOnly(dateStr);
+    } catch {
+      throw new AppointmentValidationError(
+        'La fecha debe tener el formato YYYY-MM-DD y ser válida',
+      );
+    }
+  }
+
+  private async loadAvailabilityConfig(
+    trx_trace_id: string | null,
+  ): Promise<AvailabilityConfig> {
+    const raw = await this.settings.findSetting('availability', trx_trace_id);
+    return normalizeAvailabilityConfig(raw);
+  }
+
+  private async acquireSlotLock(
+    tx: Prisma.TransactionClient,
+    start: Date,
+  ): Promise<void> {
+    const lockKey = `appointment-slot:${start.toISOString()}`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))::text AS locked`;
+  }
+
+  private async getBookedRangesForDay(
+    tx: Prisma.TransactionClient,
+    localDate: string,
+  ): Promise<BookedRange[]> {
+    const dayStart = startOfLocalDayUtc(localDate);
+    const dayEnd = endOfLocalDayUtc(localDate);
+    const appointments = await tx.appointment.findMany({
+      where: {
+        date: { gte: dayStart, lte: dayEnd },
+        status: { in: [ApptStatus.BOOKED, ApptStatus.RESCHEDULED] },
+      },
+      select: { date: true, durationMins: true },
+    });
+
+    return appointments.map((appointment) => ({
+      start: appointment.date,
+      end: new Date(
+        appointment.date.getTime() + appointment.durationMins * 60 * 1000,
+      ),
+    }));
+  }
+
+  private withLocalDate(appointment: Appointment): BookedAppointment {
+    return {
+      ...appointment,
+      ...describeAppointmentLocalDate(appointment.date),
+      timezone: CLINIC_TIMEZONE,
+    };
+  }
+
+  private mapAppointmentWriteError(error: unknown): never {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === 'P2002'
+    ) {
+      throw new SlotUnavailableError(
+        'El horario seleccionado ya está ocupado. Por favor elige otro horario',
+      );
+    }
+    throw error;
   }
 }

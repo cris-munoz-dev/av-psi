@@ -8,7 +8,7 @@ import { SecretManagerService } from '../shared/services/secret-manager.service'
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
   constructor(secretManager: SecretManagerService) {
     const supabaseUrl = secretManager.get('SUPABASE_URL');
-    
+
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
       ignoreExpiration: false,

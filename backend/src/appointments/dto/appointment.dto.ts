@@ -1,10 +1,13 @@
 import {
   IsDateString,
+  IsEmail,
   IsNotEmpty,
   IsString,
   IsEnum,
   IsOptional,
+  ValidateNested,
 } from 'class-validator';
+import { Type } from 'class-transformer';
 import { Modality, ApptStatus } from '@prisma/client';
 
 export class BookAppointmentDto {
@@ -41,6 +44,28 @@ export class AdminUpdateAppointmentDto {
   privateNotes?: string;
 }
 
+export class NewPatientDto {
+  @IsString()
+  @IsNotEmpty()
+  firstName!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  lastName!: string;
+
+  @IsEmail()
+  @IsNotEmpty()
+  email!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  phone!: string;
+
+  @IsDateString()
+  @IsNotEmpty()
+  dob!: string;
+}
+
 export class PublicBookAppointmentDto {
   @IsString()
   @IsNotEmpty()
@@ -60,11 +85,7 @@ export class PublicBookAppointmentDto {
 
   // New patient data (required if RUT not found)
   @IsOptional()
-  newPatient?: {
-    firstName: string;
-    lastName: string;
-    email: string;
-    phone: string;
-    dob: string;
-  };
+  @ValidateNested()
+  @Type(() => NewPatientDto)
+  newPatient?: NewPatientDto;
 }
