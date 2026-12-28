@@ -5,6 +5,8 @@ import { PrismaService } from '../shared/services/prisma.service';
 import { CryptoService } from '../shared/services/crypto.service';
 import { LoggerService } from '../shared/services/logger.service';
 import { SettingsService } from '../settings/settings.service';
+import { HolidayEntry } from '../holidays/domain/holiday';
+import { HolidaysService } from '../holidays/holidays.service';
 import {
   BookAppointmentDto,
   AdminUpdateAppointmentDto,
@@ -29,6 +31,7 @@ import {
   CLINIC_TIMEZONE,
   countDaysInclusive,
   endOfLocalDayUtc,
+  getLocalDateAndHour,
   parseDateOnly,
   startOfLocalDayUtc,
 } from './domain/date-time';
@@ -60,6 +63,7 @@ export class AppointmentsService {
     private readonly crypto: CryptoService,
     private readonly logger: LoggerService,
     private readonly settings: SettingsService,
+    private readonly holidays: HolidaysService,
   ) {}
 
   async findAll(trx_trace_id: string | null) {
@@ -102,13 +106,16 @@ export class AppointmentsService {
     const rangeEnd = endOfLocalDayUtc(to);
     const now = new Date();
 
-    const appointments = await this.prisma.appointment.findMany({
-      where: {
-        date: { gte: rangeStart, lte: rangeEnd },
-        status: { in: [ApptStatus.BOOKED, ApptStatus.RESCHEDULED] },
-      },
-      select: { date: true, durationMins: true },
-    });
+    const [appointments, holidays] = await Promise.all([
+      this.prisma.appointment.findMany({
+        where: {
+          date: { gte: rangeStart, lte: rangeEnd },
+          status: { in: [ApptStatus.BOOKED, ApptStatus.RESCHEDULED] },
+        },
+        select: { date: true, durationMins: true },
+      }),
+      this.holidays.getHolidaysBetween(from, to, trx_trace_id),
+    ]);
     const bookedRanges: BookedRange[] = appointments.map((appointment) => ({
       start: appointment.date,
       end: new Date(
@@ -116,7 +123,14 @@ export class AppointmentsService {
       ),
     }));
 
-    const days = buildCalendarAvailability(from, to, config, bookedRanges, now);
+    const days = buildCalendarAvailability(
+      from,
+      to,
+      config,
+      bookedRanges,
+      now,
+      holidays,
+    );
 
     return {
       timezone: CLINIC_TIMEZONE,
@@ -140,6 +154,10 @@ export class AppointmentsService {
 
     const config = await this.loadAvailabilityConfig(trx_trace_id);
     const requestedDate = new Date(dto.date);
+    const holidays = await this.loadHolidaysForInstant(
+      requestedDate,
+      trx_trace_id,
+    );
 
     // Fail fast on invalid schedule/modality/notice before taking a slot lock.
     const preliminary = validateBookableSlot({
@@ -148,6 +166,7 @@ export class AppointmentsService {
       config,
       bookedRanges: [],
       now: new Date(),
+      holidays,
     });
 
     const appointment = await this.prisma.$transaction(async (tx) => {
@@ -162,6 +181,7 @@ export class AppointmentsService {
         config,
         bookedRanges,
         now: new Date(),
+        holidays,
       });
 
       try {
@@ -234,12 +254,17 @@ export class AppointmentsService {
 
     const config = await this.loadAvailabilityConfig(trx_trace_id);
     const requestedDate = new Date(dto.date);
+    const holidays = await this.loadHolidaysForInstant(
+      requestedDate,
+      trx_trace_id,
+    );
     const preliminary = validateBookableSlot({
       requestedDate,
       modality: dto.modality,
       config,
       bookedRanges: [],
       now: new Date(),
+      holidays,
     });
 
     const appointment = await this.prisma.$transaction(async (tx) => {
@@ -254,6 +279,7 @@ export class AppointmentsService {
         config,
         bookedRanges,
         now: new Date(),
+        holidays,
       });
 
       const rutHash = this.crypto.hash(dto.rut);
@@ -374,6 +400,17 @@ export class AppointmentsService {
   ): Promise<AvailabilityConfig> {
     const raw = await this.settings.findSetting('availability', trx_trace_id);
     return normalizeAvailabilityConfig(raw);
+  }
+
+  private async loadHolidaysForInstant(
+    date: Date,
+    trx_trace_id: string | null,
+  ): Promise<Map<string, HolidayEntry>> {
+    if (Number.isNaN(date.getTime())) {
+      return new Map<string, HolidayEntry>();
+    }
+    const { dateStr } = getLocalDateAndHour(date, CLINIC_TIMEZONE);
+    return this.holidays.getHolidaysBetween(dateStr, dateStr, trx_trace_id);
   }
 
   private async acquireSlotLock(

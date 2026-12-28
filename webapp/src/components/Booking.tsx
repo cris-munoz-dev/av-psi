@@ -92,7 +92,12 @@ function getDaySummary(
   }
   if (!day.enabled) {
     return {
-      label: day.reason === 'EXCLUDED_DATE' ? 'Sin atención' : 'No hábil',
+      label:
+        day.reason === 'HOLIDAY'
+          ? 'Feriado'
+          : day.reason === 'EXCLUDED_DATE'
+            ? 'Sin atención'
+            : 'No hábil',
       selectable: false,
       tone: 'border-transparent text-on-surface-variant/50',
     };
@@ -382,6 +387,11 @@ export default function Booking() {
                 const summary = getDaySummary(day, isPast);
                 const isSelected = selectedDate === cell.date;
                 const selectable = !isLoading && summary.selectable;
+                const dayDescription = isLoading
+                  ? 'Cargando'
+                  : day?.reason === 'HOLIDAY' && day.holidayName
+                    ? `Feriado ${day.holidayName}`
+                    : summary.label || 'No disponible';
 
                 return (
                   <button
@@ -389,9 +399,12 @@ export default function Booking() {
                     type="button"
                     role="gridcell"
                     aria-pressed={isSelected}
-                    aria-label={`${formatLongDate(cell.date)}: ${
-                      isLoading ? 'Cargando' : summary.label || 'No disponible'
-                    }`}
+                    aria-label={`${formatLongDate(cell.date)}: ${dayDescription}`}
+                    title={
+                      day?.reason === 'HOLIDAY' && day.holidayName
+                        ? day.holidayName
+                        : undefined
+                    }
                     disabled={!selectable}
                     onClick={() => handleSelectDate(cell.date)}
                     className={`h-16 rounded border text-center flex flex-col items-center justify-center gap-0.5 transition-colors ${
@@ -732,7 +745,13 @@ export default function Booking() {
 
               {!selectedDay.enabled ? (
                 <p className="text-sm text-on-surface-variant rounded bg-surface-container-low px-4 py-3">
-                  No hay atención disponible en este día.
+                  {selectedDay.reason === 'HOLIDAY'
+                    ? `No hay atención disponible este día por feriado${
+                        selectedDay.holidayName
+                          ? ` (${selectedDay.holidayName})`
+                          : ''
+                      }.`
+                    : 'No hay atención disponible en este día.'}
                 </p>
               ) : selectedDay.slots.length === 0 ? (
                 <p className="text-sm text-on-surface-variant rounded bg-surface-container-low px-4 py-3">

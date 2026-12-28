@@ -20,7 +20,8 @@ export interface DayAvailability {
   date: string;
   weekday: number;
   enabled: boolean;
-  reason?: 'NOT_BUSINESS_DAY' | 'EXCLUDED_DATE';
+  reason?: 'NOT_BUSINESS_DAY' | 'EXCLUDED_DATE' | 'HOLIDAY';
+  holidayName?: string;
   slots: AvailabilitySlot[];
 }
 

@@ -6,6 +6,7 @@ import { SettingsModule } from './settings/settings.module';
 import { PatientsModule } from './patients/patients.module';
 import { AppointmentsModule } from './appointments/appointments.module';
 import { EmailsModule } from './emails/emails.module';
+import { HolidaysModule } from './holidays/holidays.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 
 import { APP_GUARD } from '@nestjs/core';
@@ -20,6 +21,7 @@ import { RolesGuard } from './auth/roles.guard';
     PatientsModule,
     AppointmentsModule,
     EmailsModule,
+    HolidaysModule,
     WebhooksModule,
   ],
   controllers: [],

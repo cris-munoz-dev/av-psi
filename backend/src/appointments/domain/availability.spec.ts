@@ -28,6 +28,31 @@ describe('availability slot generation', () => {
     expect(day.slots.every((slot) => slot.available)).toBe(true);
   });
 
+  it('marks holidays as disabled with their name', () => {
+    const config = getDefaultAvailabilityConfig();
+    const now = new Date('2026-12-27T12:00:00.000Z');
+    const holidays = new Map([
+      [
+        '2026-12-28',
+        {
+          id: null,
+          date: '2026-12-28',
+          name: 'Feriado de prueba',
+          type: 'NATIONAL' as const,
+          source: 'CALCULATED' as const,
+          active: true,
+        },
+      ],
+    ]);
+
+    const day = buildDayAvailability('2026-12-28', config, [], now, holidays);
+
+    expect(day.enabled).toBe(false);
+    expect(day.reason).toBe('HOLIDAY');
+    expect(day.holidayName).toBe('Feriado de prueba');
+    expect(day.slots).toEqual([]);
+  });
+
   it('marks non-business days and excluded dates as disabled', () => {
     const config = normalizeAvailabilityConfig({
       excludedDates: ['2026-12-29'],
@@ -157,6 +182,35 @@ describe('booking validation', () => {
         now,
       }),
     ).toThrow(AppointmentValidationError);
+  });
+
+  it('rejects a booking on a holiday', () => {
+    const slotStart = zonedDateTimeToUtc('2026-12-28', 10);
+    const now = new Date('2026-12-20T12:00:00.000Z');
+    const holidays = new Map([
+      [
+        '2026-12-28',
+        {
+          id: null,
+          date: '2026-12-28',
+          name: 'Feriado de prueba',
+          type: 'NATIONAL' as const,
+          source: 'CALCULATED' as const,
+          active: true,
+        },
+      ],
+    ]);
+
+    expect(() =>
+      validateBookableSlot({
+        requestedDate: slotStart,
+        modality: 'ONLINE',
+        config,
+        bookedRanges: [],
+        now,
+        holidays,
+      }),
+    ).toThrow(/feriado Feriado de prueba/);
   });
 
   it('rejects an occupied slot with a slot unavailable error', () => {

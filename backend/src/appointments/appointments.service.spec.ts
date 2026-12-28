@@ -3,6 +3,7 @@ import { PrismaService } from '../shared/services/prisma.service';
 import { CryptoService } from '../shared/services/crypto.service';
 import { LoggerService } from '../shared/services/logger.service';
 import { SettingsService } from '../settings/settings.service';
+import { HolidaysService } from '../holidays/holidays.service';
 import {
   AppointmentValidationError,
   SlotUnavailableError,
@@ -69,14 +70,19 @@ function createMocks() {
     error: jest.fn(),
   };
 
+  const holidays = {
+    getHolidaysBetween: jest.fn().mockResolvedValue(new Map<string, never>()),
+  };
+
   const service = new AppointmentsService(
     prisma as unknown as PrismaService,
     crypto as unknown as CryptoService,
     logger as unknown as LoggerService,
     settings as unknown as SettingsService,
+    holidays as unknown as HolidaysService,
   );
 
-  return { service, prisma, settings, tx };
+  return { service, prisma, settings, holidays, tx };
 }
 
 function buildAppointment(start: Date) {
@@ -117,6 +123,70 @@ describe('AppointmentsService', () => {
     expect(
       result.days[0].slots.every((slot) => slot.durationMinutes === 45),
     ).toBe(true);
+  });
+
+  it('disables holiday dates and exposes the holiday name', async () => {
+    const { service, settings, holidays } = createMocks();
+    settings.findSetting.mockResolvedValue({
+      days: [1, 2, 3, 4, 5],
+      hours: [10, 18],
+    });
+    holidays.getHolidaysBetween.mockResolvedValue(
+      new Map([
+        [
+          '2030-01-07',
+          {
+            id: null,
+            date: '2030-01-07',
+            name: 'Feriado de prueba',
+            type: 'NATIONAL',
+            source: 'CALCULATED',
+            active: true,
+          },
+        ],
+      ]),
+    );
+
+    const result = await service.getAvailability(
+      { date: '2030-01-07' },
+      'trace-1',
+    );
+
+    expect(result.days[0].enabled).toBe(false);
+    expect(result.days[0].reason).toBe('HOLIDAY');
+    expect(result.days[0].holidayName).toBe('Feriado de prueba');
+    expect(result.days[0].slots).toEqual([]);
+  });
+
+  it('rejects booking a holiday before opening a transaction', async () => {
+    const { service, prisma, holidays } = createMocks();
+    holidays.getHolidaysBetween.mockResolvedValue(
+      new Map([
+        [
+          '2030-01-07',
+          {
+            id: null,
+            date: '2030-01-07',
+            name: 'Feriado de prueba',
+            type: 'NATIONAL',
+            source: 'CALCULATED',
+            active: true,
+          },
+        ],
+      ]),
+    );
+
+    await expect(
+      service.bookAppointment(
+        {
+          patientId: 'patient-1',
+          date: '2030-01-07T10:00:00-03:00',
+          modality: 'ONLINE',
+        },
+        'trace-1',
+      ),
+    ).rejects.toBeInstanceOf(AppointmentValidationError);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   it('rejects invalid or oversized availability ranges', async () => {

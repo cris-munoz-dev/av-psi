@@ -84,6 +84,23 @@ export function formatDateOnlyInZone(
   return formatDateOnly(getZonedParts(date, timeZone));
 }
 
+/**
+ * Converts a YYYY-MM-DD date into the UTC midnight Date used by PostgreSQL
+ * DATE columns through Prisma.
+ */
+export function parseDateOnlyToUtc(dateStr: string): Date {
+  const { year, month, day } = parseDateOnly(dateStr);
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+export function formatUtcDateOnly(date: Date): string {
+  return formatDateOnly({
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+  });
+}
+
 export function getIsoWeekday(dateStr: string): number {
   const { year, month, day } = parseDateOnly(dateStr);
   const jsDay = new Date(Date.UTC(year, month - 1, day)).getUTCDay();

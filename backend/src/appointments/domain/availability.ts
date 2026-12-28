@@ -1,3 +1,4 @@
+import { HolidayEntry } from '../../holidays/domain/holiday';
 import {
   AppointmentModality,
   AvailabilityConfig,
@@ -20,7 +21,8 @@ import {
 export type SlotStatus =
   'AVAILABLE' | 'OCCUPIED' | 'INSUFFICIENT_NOTICE' | 'PAST';
 
-export type DayDisabledReason = 'NOT_BUSINESS_DAY' | 'EXCLUDED_DATE';
+export type DayDisabledReason =
+  'NOT_BUSINESS_DAY' | 'EXCLUDED_DATE' | 'HOLIDAY';
 
 export interface BookedRange {
   start: Date;
@@ -42,6 +44,7 @@ export interface DayAvailability {
   weekday: number;
   enabled: boolean;
   reason?: DayDisabledReason;
+  holidayName?: string;
   slots: AvailabilitySlot[];
 }
 
@@ -51,6 +54,7 @@ export interface ValidateBookableSlotInput {
   config: AvailabilityConfig;
   bookedRanges: BookedRange[];
   now: Date;
+  holidays?: ReadonlyMap<string, HolidayEntry>;
 }
 
 export interface ValidatedBookableSlot {
@@ -80,7 +84,11 @@ export function rangesOverlap(
 export function getDayDisabledReason(
   dateStr: string,
   config: AvailabilityConfig,
+  holidays?: ReadonlyMap<string, HolidayEntry>,
 ): DayDisabledReason | null {
+  if (holidays?.has(dateStr)) {
+    return 'HOLIDAY';
+  }
   if (config.excludedDates.includes(dateStr)) {
     return 'EXCLUDED_DATE';
   }
@@ -96,15 +104,19 @@ export function buildDayAvailability(
   config: AvailabilityConfig,
   bookedRanges: BookedRange[],
   now: Date,
+  holidays?: ReadonlyMap<string, HolidayEntry>,
 ): DayAvailability {
   const weekday = getIsoWeekday(dateStr);
-  const disabledReason = getDayDisabledReason(dateStr, config);
+  const disabledReason = getDayDisabledReason(dateStr, config, holidays);
   if (disabledReason) {
+    const holidayName =
+      disabledReason === 'HOLIDAY' ? holidays?.get(dateStr)?.name : undefined;
     return {
       date: dateStr,
       weekday,
       enabled: false,
       reason: disabledReason,
+      holidayName,
       slots: [],
     };
   }
@@ -159,11 +171,14 @@ export function buildCalendarAvailability(
   config: AvailabilityConfig,
   bookedRanges: BookedRange[],
   now: Date,
+  holidays?: ReadonlyMap<string, HolidayEntry>,
 ): DayAvailability[] {
   const days: DayAvailability[] = [];
   let current = fromDate;
   while (current <= toDate) {
-    days.push(buildDayAvailability(current, config, bookedRanges, now));
+    days.push(
+      buildDayAvailability(current, config, bookedRanges, now, holidays),
+    );
     current = addDaysToDateOnly(current, 1);
   }
   return days;
@@ -172,7 +187,8 @@ export function buildCalendarAvailability(
 export function validateBookableSlot(
   input: ValidateBookableSlotInput,
 ): ValidatedBookableSlot {
-  const { requestedDate, modality, config, bookedRanges, now } = input;
+  const { requestedDate, modality, config, bookedRanges, now, holidays } =
+    input;
 
   if (Number.isNaN(requestedDate.getTime())) {
     throw new AppointmentValidationError('La fecha de la cita no es válida');
@@ -185,8 +201,16 @@ export function validateBookableSlot(
     );
   }
 
-  const disabledReason = getDayDisabledReason(local.dateStr, config);
+  const disabledReason = getDayDisabledReason(local.dateStr, config, holidays);
   if (disabledReason) {
+    if (disabledReason === 'HOLIDAY') {
+      const holidayName = holidays?.get(local.dateStr)?.name;
+      throw new AppointmentValidationError(
+        holidayName
+          ? `No hay atención disponible en la fecha seleccionada por el feriado ${holidayName}`
+          : 'No hay atención disponible en la fecha seleccionada por ser feriado',
+      );
+    }
     throw new AppointmentValidationError(
       disabledReason === 'EXCLUDED_DATE'
         ? 'No hay atención disponible en la fecha seleccionada'
