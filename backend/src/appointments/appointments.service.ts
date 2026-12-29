@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Appointment, ApptStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../shared/services/prisma.service';
@@ -7,6 +7,7 @@ import { LoggerService } from '../shared/services/logger.service';
 import { SettingsService } from '../settings/settings.service';
 import { HolidayEntry } from '../holidays/domain/holiday';
 import { HolidaysService } from '../holidays/holidays.service';
+import { EMAIL_PORT, IEmailPort } from '../emails/ports/email.port';
 import {
   BookAppointmentDto,
   AdminUpdateAppointmentDto,
@@ -24,6 +25,7 @@ import {
   validateBookableSlot,
 } from './domain/availability';
 import {
+  AppointmentNotFoundError,
   AppointmentValidationError,
   SlotUnavailableError,
 } from './domain/appointment.errors';
@@ -64,6 +66,7 @@ export class AppointmentsService {
     private readonly logger: LoggerService,
     private readonly settings: SettingsService,
     private readonly holidays: HolidaysService,
+    @Inject(EMAIL_PORT) private readonly emailPort: IEmailPort,
   ) {}
 
   async findAll(trx_trace_id: string | null) {
@@ -218,7 +221,7 @@ export class AppointmentsService {
     id: string,
     dto: AdminUpdateAppointmentDto,
     trx_trace_id: string | null,
-  ): Promise<Appointment> {
+  ): Promise<BookedAppointment> {
     this.logger.log(
       `Admin updating appointment: ${id}`,
       null,
@@ -226,19 +229,136 @@ export class AppointmentsService {
       null,
     );
 
-    const data: Prisma.AppointmentUpdateInput = {};
-    if (dto.date) data.date = new Date(dto.date);
-    if (dto.status) data.status = dto.status;
-    if (dto.privateNotes !== undefined) {
-      data.notesEncrypted = dto.privateNotes
-        ? this.crypto.encrypt(dto.privateNotes)
-        : null;
+    const existing = await this.prisma.appointment.findUnique({
+      where: { id },
+      include: {
+        patient: {
+          include: {
+            user: { select: { email: true } },
+          },
+        },
+      },
+    });
+    if (!existing) {
+      throw new AppointmentNotFoundError('La cita no existe');
     }
 
-    return this.prisma.appointment.update({
-      where: { id },
-      data,
-    });
+    const nextDate =
+      dto.date !== undefined ? new Date(dto.date) : existing.date;
+    if (Number.isNaN(nextDate.getTime())) {
+      throw new AppointmentValidationError('La fecha de la cita no es válida');
+    }
+    const nextStatus = dto.status ?? existing.status;
+    const nextModality = dto.modality ?? existing.modality;
+    const dateChanged = nextDate.getTime() !== existing.date.getTime();
+    const modalityChanged = nextModality !== existing.modality;
+    const statusChanged = nextStatus !== existing.status;
+    const scheduleChanged = dateChanged || modalityChanged;
+    const wasInactive =
+      existing.status === ApptStatus.CANCELLED ||
+      existing.status === ApptStatus.COMPLETED;
+    const nextIsActive =
+      nextStatus === ApptStatus.BOOKED || nextStatus === ApptStatus.RESCHEDULED;
+    const requiresScheduleValidation =
+      (scheduleChanged || (wasInactive && nextIsActive)) && nextIsActive;
+
+    const buildUpdateData = (): Prisma.AppointmentUpdateInput => {
+      const data: Prisma.AppointmentUpdateInput = {};
+      if (dateChanged) data.date = nextDate;
+      if (statusChanged) data.status = nextStatus;
+      if (modalityChanged) data.modality = nextModality;
+      if (dto.privateNotes !== undefined) {
+        data.notesEncrypted = dto.privateNotes
+          ? this.crypto.encrypt(dto.privateNotes)
+          : null;
+      }
+      return data;
+    };
+
+    let updated: Appointment;
+    if (requiresScheduleValidation) {
+      const config = await this.loadAvailabilityConfig(trx_trace_id);
+      const holidays = await this.loadHolidaysForInstant(
+        nextDate,
+        trx_trace_id,
+      );
+      const preliminary = validateBookableSlot({
+        requestedDate: nextDate,
+        modality: nextModality,
+        config,
+        bookedRanges: [],
+        now: new Date(),
+        holidays,
+      });
+
+      updated = await this.prisma.$transaction(async (tx) => {
+        await this.acquireSlotLock(tx, preliminary.start);
+        const bookedRanges = await this.getBookedRangesForDay(
+          tx,
+          preliminary.localDate,
+          existing.id,
+        );
+        validateBookableSlot({
+          requestedDate: nextDate,
+          modality: nextModality,
+          config,
+          bookedRanges,
+          now: new Date(),
+          holidays,
+        });
+        return tx.appointment.update({
+          where: { id },
+          data: buildUpdateData(),
+        });
+      });
+    } else {
+      updated = await this.prisma.appointment.update({
+        where: { id },
+        data: buildUpdateData(),
+      });
+    }
+
+    if (scheduleChanged || statusChanged) {
+      const result = this.withLocalDate(updated);
+      const reason = dto.reason?.trim();
+      const statusLabel = this.describeStatus(nextStatus);
+      const modalityLabel = nextModality === 'ONLINE' ? 'Online' : 'Presencial';
+      const subject =
+        nextStatus === ApptStatus.CANCELLED && statusChanged
+          ? 'Tu cita fue cancelada'
+          : 'Tu cita fue actualizada';
+      const reasonHtml = reason
+        ? `<p><strong>Motivo:</strong> ${this.escapeHtml(reason)}</p>`
+        : '';
+      const sent = await this.emailPort.sendEmail(
+        {
+          to: existing.patient.user.email,
+          subject,
+          html: `
+            <h2>${subject}</h2>
+            <p>Hola ${this.escapeHtml(existing.patient.firstName)},</p>
+            <p>Tu cita en la consulta de Alejandra Valenzuela fue actualizada.</p>
+            <ul>
+              <li><strong>Fecha:</strong> ${result.localDate}</li>
+              <li><strong>Hora:</strong> ${result.localTime} h (hora de Chile)</li>
+              <li><strong>Modalidad:</strong> ${modalityLabel}</li>
+              <li><strong>Estado:</strong> ${statusLabel}</li>
+            </ul>
+            ${reasonHtml}
+            <p>Si tienes dudas, responde a este correo.</p>
+          `,
+        },
+        trx_trace_id,
+      );
+      this.logger.log(
+        `[EMAIL] Admin appointment update notification ${sent ? 'sent' : 'not sent'} for ${existing.patient.user.email}`,
+        null,
+        trx_trace_id,
+        null,
+      );
+    }
+
+    return this.withLocalDate(updated);
   }
 
   async publicBookAppointment(
@@ -424,6 +544,7 @@ export class AppointmentsService {
   private async getBookedRangesForDay(
     tx: Prisma.TransactionClient,
     localDate: string,
+    excludeAppointmentId?: string,
   ): Promise<BookedRange[]> {
     const dayStart = startOfLocalDayUtc(localDate);
     const dayEnd = endOfLocalDayUtc(localDate);
@@ -431,6 +552,7 @@ export class AppointmentsService {
       where: {
         date: { gte: dayStart, lte: dayEnd },
         status: { in: [ApptStatus.BOOKED, ApptStatus.RESCHEDULED] },
+        ...(excludeAppointmentId ? { id: { not: excludeAppointmentId } } : {}),
       },
       select: { date: true, durationMins: true },
     });
@@ -449,6 +571,30 @@ export class AppointmentsService {
       ...describeAppointmentLocalDate(appointment.date),
       timezone: CLINIC_TIMEZONE,
     };
+  }
+
+  private describeStatus(status: ApptStatus): string {
+    switch (status) {
+      case ApptStatus.BOOKED:
+        return 'Agendada';
+      case ApptStatus.CANCELLED:
+        return 'Cancelada';
+      case ApptStatus.RESCHEDULED:
+        return 'Reprogramada';
+      case ApptStatus.COMPLETED:
+        return 'Completada';
+      default:
+        return status;
+    }
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   private mapAppointmentWriteError(error: unknown): never {

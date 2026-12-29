@@ -10,4 +10,6 @@ export class AppointmentValidationError extends AppointmentDomainError {}
 
 export class SlotUnavailableError extends AppointmentDomainError {}
 
+export class AppointmentNotFoundError extends AppointmentDomainError {}
+
 export class AvailabilityConfigError extends AppointmentValidationError {}

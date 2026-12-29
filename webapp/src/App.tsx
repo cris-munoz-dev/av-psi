@@ -1,3 +1,5 @@
+import { Navigate, Route, Routes } from 'react-router-dom'
+import AdminApp from './admin/AdminApp'
 import Header from './components/Header'
 import Hero from './components/Hero'
 import About from './components/About'
@@ -9,7 +11,7 @@ import Footer from './components/Footer'
 import Divider from './components/Divider'
 import KeyHabilitiesAccordion from './components/KeyHabilitiesAccordion'
 
-function App() {
+function PublicSite() {
   return (
     <div className="bg-background text-on-background font-body-md min-h-screen flex flex-col antialiased selection:bg-primary-container selection:text-on-primary-container">
       <Header />
@@ -25,6 +27,16 @@ function App() {
       </main>
       <Footer />
     </div>
+  )
+}
+
+function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<PublicSite />} />
+      <Route path="/admin/*" element={<AdminApp />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
   )
 }
 

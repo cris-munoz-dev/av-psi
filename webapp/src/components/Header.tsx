@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import avLogo from '../assets/av_logo.png';
 
 export default function Header() {
@@ -44,6 +45,12 @@ export default function Header() {
         >
           Contacto
         </a>
+        <Link
+          className="text-stone-500 dark:text-stone-400 hover:text-stone-800 hover:text-[#94A396] transition-colors duration-300"
+          to="/admin"
+        >
+          Admin
+        </Link>
       </nav>
       <a
         className="bg-primary text-on-primary font-label-md text-label-md px-6 py-3 rounded hover:opacity-90 transition-opacity hidden md:inline-flex items-center gap-2"

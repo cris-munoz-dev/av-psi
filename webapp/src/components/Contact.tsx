@@ -1,4 +1,16 @@
+import { useQuery } from '@tanstack/react-query';
+import {
+  DEFAULT_CONTACT_SETTINGS,
+  getContactSettings,
+} from '../api/admin';
+
 export default function Contact() {
+  const contactQuery = useQuery({
+    queryKey: ['public-setting', 'contact'],
+    queryFn: ({ signal }) => getContactSettings(signal),
+  });
+  const contact = contactQuery.data ?? DEFAULT_CONTACT_SETTINGS;
+
   return (
     <section
       className="w-full max-w-7xl mx-auto px-8 py-stack-lg flex flex-col md:flex-row gap-stack-md mb-section-padding"
@@ -18,12 +30,12 @@ export default function Contact() {
           <div className="flex items-center gap-3 text-on-surface-variant">
             <span className="material-symbols-outlined text-primary">mail</span>
             <span className="font-body-md text-body-md">
-              alejandrav.psicologa@gmail.com
+              {contact.email}
             </span>
           </div>
           <div className="flex items-center gap-3 text-on-surface-variant">
             <span className="material-symbols-outlined text-primary">call</span>
-            <span className="font-body-md text-body-md">+56 9 9444 9094</span>
+            <span className="font-body-md text-body-md">{contact.phone}</span>
           </div>
           <div className="flex items-center gap-3 text-on-surface-variant mt-4">
             <a

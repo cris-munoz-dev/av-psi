@@ -64,58 +64,9 @@ export interface BookedAppointmentResponse {
   timezone: string;
 }
 
-const API_URL =
-  (import.meta.env.VITE_API_URL as string | undefined)?.replace(/\/$/, '') ??
-  'http://localhost:3000';
+import { apiRequest } from './client';
 
-export class ApiError extends Error {
-  status: number;
-
-  constructor(message: string, status: number) {
-    super(message);
-    this.name = 'ApiError';
-    this.status = status;
-  }
-}
-
-async function extractErrorMessage(response: Response): Promise<string> {
-  try {
-    const body: unknown = await response.json();
-    if (typeof body === 'object' && body !== null && 'message' in body) {
-      const message = (body as { message: unknown }).message;
-      if (Array.isArray(message)) {
-        return message.map((item) => String(item)).join('. ');
-      }
-      if (typeof message === 'string') {
-        return message;
-      }
-    }
-  } catch {
-    return `Error al comunicarse con el servidor (${response.status})`;
-  }
-  return `Error al comunicarse con el servidor (${response.status})`;
-}
-
-async function request<T>(
-  path: string,
-  init?: RequestInit,
-  signal?: AbortSignal,
-): Promise<T> {
-  const response = await fetch(`${API_URL}${path}`, {
-    ...init,
-    signal,
-    headers: {
-      'Content-Type': 'application/json',
-      ...init?.headers,
-    },
-  });
-
-  if (!response.ok) {
-    throw new ApiError(await extractErrorMessage(response), response.status);
-  }
-
-  return (await response.json()) as T;
-}
+export { ApiError } from './client';
 
 export function getAvailability(
   from: string,
@@ -123,7 +74,7 @@ export function getAvailability(
   signal?: AbortSignal,
 ): Promise<CalendarAvailability> {
   const params = new URLSearchParams({ from, to });
-  return request<CalendarAvailability>(
+  return apiRequest<CalendarAvailability>(
     `/appointments/available?${params.toString()}`,
     undefined,
     signal,
@@ -131,7 +82,7 @@ export function getAvailability(
 }
 
 export function checkRut(rut: string): Promise<CheckRutResponse> {
-  return request<CheckRutResponse>('/patients/check-rut', {
+  return apiRequest<CheckRutResponse>('/patients/check-rut', {
     method: 'POST',
     body: JSON.stringify({ rut }),
   });
@@ -140,7 +91,7 @@ export function checkRut(rut: string): Promise<CheckRutResponse> {
 export function publicBook(
   payload: PublicBookPayload,
 ): Promise<BookedAppointmentResponse> {
-  return request<BookedAppointmentResponse>('/appointments/public-book', {
+  return apiRequest<BookedAppointmentResponse>('/appointments/public-book', {
     method: 'POST',
     body: JSON.stringify(payload),
   });

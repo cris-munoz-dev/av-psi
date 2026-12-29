@@ -9,6 +9,7 @@ import {
   BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  NotFoundException,
   Query,
 } from '@nestjs/common';
 import { AppointmentsService } from './appointments.service';
@@ -21,6 +22,7 @@ import {
 import { Roles } from '../auth/roles.decorator';
 import { RequestWithTrace } from '../shared/middlewares/trace-id.middleware';
 import {
+  AppointmentNotFoundError,
   AppointmentValidationError,
   SlotUnavailableError,
 } from './domain/appointment.errors';
@@ -114,6 +116,9 @@ export class AppointmentsController {
   }
 
   private handleError(error: unknown): never {
+    if (error instanceof AppointmentNotFoundError) {
+      throw new NotFoundException(error.message);
+    }
     if (error instanceof SlotUnavailableError) {
       throw new ConflictException(error.message);
     }

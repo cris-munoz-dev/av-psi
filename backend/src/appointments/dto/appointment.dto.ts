@@ -39,9 +39,17 @@ export class AdminUpdateAppointmentDto {
   @IsOptional()
   status?: ApptStatus;
 
+  @IsEnum(Modality)
+  @IsOptional()
+  modality?: Modality;
+
   @IsString()
   @IsOptional()
   privateNotes?: string;
+
+  @IsString()
+  @IsOptional()
+  reason?: string;
 }
 
 export class NewPatientDto {
