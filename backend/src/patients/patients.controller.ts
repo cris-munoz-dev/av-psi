@@ -50,9 +50,9 @@ export class PatientsController {
   @Get('me')
   @Roles('PATIENT', 'ADMIN')
   async getMyProfile(
-    @Req() req: RequestWithTrace & { user?: { sub?: string } },
+    @Req() req: RequestWithTrace & { user?: { userId?: string } },
   ) {
-    const userId = req.user?.sub;
+    const userId = req.user?.userId;
     if (!userId) throw new BadRequestException('User not authenticated');
 
     try {
@@ -71,9 +71,10 @@ export class PatientsController {
   @Roles('PATIENT', 'ADMIN')
   async createMyProfile(
     @Body() dto: CreatePatientDto,
-    @Req() req: RequestWithTrace & { user?: { sub?: string; email?: string } },
+    @Req()
+    req: RequestWithTrace & { user?: { userId?: string; email?: string } },
   ) {
-    const authId = req.user?.sub;
+    const authId = req.user?.userId;
     const email = req.user?.email || dto.email || '';
     if (!authId) throw new BadRequestException('User not authenticated');
 
