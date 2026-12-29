@@ -4,7 +4,9 @@ import { CryptoService } from '../shared/services/crypto.service';
 import { LoggerService } from '../shared/services/logger.service';
 import { SettingsService } from '../settings/settings.service';
 import { HolidaysService } from '../holidays/holidays.service';
+import { IEmailPort } from '../emails/ports/email.port';
 import {
+  AppointmentNotFoundError,
   AppointmentValidationError,
   SlotUnavailableError,
 } from './domain/appointment.errors';
@@ -15,6 +17,7 @@ interface TxMock {
   appointment: {
     findMany: jest.Mock;
     create: jest.Mock;
+    update: jest.Mock;
   };
   patient: {
     findUnique: jest.Mock;
@@ -32,6 +35,7 @@ function createMocks() {
     appointment: {
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
+      update: jest.fn(),
     },
     patient: {
       findUnique: jest.fn(),
@@ -47,6 +51,8 @@ function createMocks() {
     appointment: {
       findMany: jest.fn().mockResolvedValue([]),
       create: jest.fn(),
+      findUnique: jest.fn(),
+      update: jest.fn(),
     },
     $transaction: jest.fn(
       async (callback: (client: TxMock) => Promise<unknown>) => {
@@ -74,15 +80,20 @@ function createMocks() {
     getHolidaysBetween: jest.fn().mockResolvedValue(new Map<string, never>()),
   };
 
+  const emailPort = {
+    sendEmail: jest.fn().mockResolvedValue(true),
+  };
+
   const service = new AppointmentsService(
     prisma as unknown as PrismaService,
     crypto as unknown as CryptoService,
     logger as unknown as LoggerService,
     settings as unknown as SettingsService,
     holidays as unknown as HolidaysService,
+    emailPort as unknown as IEmailPort,
   );
 
-  return { service, prisma, settings, holidays, tx };
+  return { service, prisma, settings, holidays, tx, emailPort };
 }
 
 function buildAppointment(start: Date) {
@@ -359,5 +370,94 @@ describe('AppointmentsService', () => {
         }),
       }),
     );
+  });
+
+  it('admin reschedule validates the new slot and notifies the patient', async () => {
+    const { service, prisma, tx, emailPort } = createMocks();
+    const currentStart = zonedDateTimeToUtc('2030-01-07', 10);
+    const nextStart = zonedDateTimeToUtc('2030-01-08', 11);
+    const existing = {
+      ...buildAppointment(currentStart),
+      patient: {
+        firstName: 'Ana',
+        user: { email: 'ana@example.com' },
+      },
+    };
+    const updated = {
+      ...buildAppointment(nextStart),
+      status: 'RESCHEDULED',
+      notesEncrypted: null,
+    };
+    prisma.appointment.findUnique.mockResolvedValue(existing);
+    tx.appointment.update.mockResolvedValue(updated);
+
+    const result = await service.adminUpdateAppointment(
+      'appointment-1',
+      {
+        date: '2030-01-08T11:00:00-03:00',
+        status: 'RESCHEDULED',
+        reason: 'Cambio solicitado por la paciente',
+      },
+      'trace-4',
+    );
+
+    expect(tx.$queryRaw).toHaveBeenCalled();
+    expect(tx.appointment.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({
+          id: { not: 'appointment-1' },
+        }),
+      }),
+    );
+    expect(result.localDate).toBe('2030-01-08');
+    expect(result.localTime).toBe('11:00');
+    expect(emailPort.sendEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: 'ana@example.com',
+        subject: 'Tu cita fue actualizada',
+      }),
+      'trace-4',
+    );
+  });
+
+  it('admin update rejects a holiday date and missing appointments', async () => {
+    const { service, prisma, holidays } = createMocks();
+    const currentStart = zonedDateTimeToUtc('2030-01-07', 10);
+    prisma.appointment.findUnique.mockResolvedValue({
+      ...buildAppointment(currentStart),
+      patient: { firstName: 'Ana', user: { email: 'ana@example.com' } },
+    });
+    holidays.getHolidaysBetween.mockResolvedValue(
+      new Map([
+        [
+          '2030-01-08',
+          {
+            id: null,
+            date: '2030-01-08',
+            name: 'Feriado de prueba',
+            type: 'NATIONAL',
+            source: 'CALCULATED',
+            active: true,
+          },
+        ],
+      ]),
+    );
+
+    await expect(
+      service.adminUpdateAppointment(
+        'appointment-1',
+        { date: '2030-01-08T10:00:00-03:00' },
+        'trace-5',
+      ),
+    ).rejects.toBeInstanceOf(AppointmentValidationError);
+
+    prisma.appointment.findUnique.mockResolvedValue(null);
+    await expect(
+      service.adminUpdateAppointment(
+        'missing',
+        { status: 'CANCELLED' },
+        'trace-6',
+      ),
+    ).rejects.toBeInstanceOf(AppointmentNotFoundError);
   });
 });

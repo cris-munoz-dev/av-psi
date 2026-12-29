@@ -34,6 +34,10 @@ export function parseDateOnly(dateStr: string): {
   return { year, month, day };
 }
 
+export function getCurrentTimestampMs(): number {
+  return Date.now();
+}
+
 export function getTodayInChile(): string {
   const formatter = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'America/Santiago',
