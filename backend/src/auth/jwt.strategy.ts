@@ -2,11 +2,23 @@ import { ExtractJwt, Strategy } from 'passport-jwt';
 import { PassportStrategy } from '@nestjs/passport';
 import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { passportJwtSecret } from 'jwks-rsa';
+import type { Role } from '@prisma/client';
 import { SecretManagerService } from '../shared/services/secret-manager.service';
+import { PrismaService } from '../shared/services/prisma.service';
+
+export interface AuthenticatedUser {
+  userId: string;
+  dbUserId: string | null;
+  email: string | null;
+  role: Role;
+}
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
-  constructor(secretManager: SecretManagerService) {
+  constructor(
+    secretManager: SecretManagerService,
+    private readonly prisma: PrismaService,
+  ) {
     const supabaseUrl = secretManager.get('SUPABASE_URL');
 
     super({
@@ -26,21 +38,25 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     payload: Record<string, unknown> & {
       sub?: string;
       email?: string;
-      user_metadata?: { role?: string };
     },
-  ) {
-    // Supabase JWT puts the user id in `sub` and role in `role` (or user_metadata)
-    // We will augment this payload when querying our own User DB if needed,
-    // but for now we trust the Supabase JWT.
-    if (!payload) {
-      throw new UnauthorizedException();
+  ): Promise<AuthenticatedUser> {
+    if (!payload?.sub) {
+      throw new UnauthorizedException('El token no contiene un usuario válido');
     }
+
+    const user = await this.prisma.user.findUnique({
+      where: { authId: payload.sub },
+      select: { id: true, email: true, role: true },
+    });
 
     return {
       userId: payload.sub,
-      email: payload.email,
-      // Default to PATIENT if not set in metadata
-      role: payload.user_metadata?.role || 'PATIENT',
+      dbUserId: user?.id ?? null,
+      email: user?.email ?? payload.email ?? null,
+      // The application database is the source of truth for roles.
+      // Authenticated Supabase users without a local record can only act as
+      // PATIENT, which allows them to create their own profile.
+      role: user?.role ?? 'PATIENT',
     };
   }
 }

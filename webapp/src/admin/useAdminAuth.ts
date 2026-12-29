@@ -1,16 +1,7 @@
 import { useEffect, useState } from 'react';
-import type { Session, User } from '@supabase/supabase-js';
+import type { Session } from '@supabase/supabase-js';
 import { setApiAccessToken } from '../api/client';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-
-export function isAdminUser(user: User | null): boolean {
-  if (!user) {
-    return false;
-  }
-  const metadata = user.user_metadata as Record<string, unknown> | undefined;
-  const role = metadata?.role;
-  return typeof role === 'string' && role.toUpperCase() === 'ADMIN';
-}
 
 export function useAdminAuth() {
   const [session, setSession] = useState<Session | null>(null);
